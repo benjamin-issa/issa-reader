@@ -60,11 +60,13 @@ These come from the maintainer. A change that breaks one will be sent back.
 8. **Every platform it applies to.** Android is a port of the Swift app, module
    for module (`Android/PORTING.md`). Port your change, or say in the pull
    request what is left to port.
-9. **Older servers keep working:** Storyteller 2.14.21 and every 3.x beta from
-   beta.40. Detect what a server can do from its answers
-   (`Session.probeCapabilities`), never from its version. Newly decoded fields
-   are optional. Captured responses are added beside the old ones, never in
-   their place.
+9. **Storyteller 3.0.0 is the standard:** build and test for it first. Every
+   change also keeps working on Storyteller 2 (from 2.14.21) until at least
+   2 April 2027, except where version 2 lacks the feature; there the control is
+   left out. The 3.x betas from beta.40 keep working too. Detect what a server
+   can do from its answers (`Session.probeCapabilities`), never from its
+   version. Newly decoded fields are optional. Captured responses are added
+   beside the old ones, never in their place.
 10. **This repository is public.** No real server addresses, account details
     or personal library data. Every book, quotation and name in a fixture or a
     screenshot is in the public domain or invented.

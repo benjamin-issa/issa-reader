@@ -21,18 +21,22 @@ The servers are the ones pinned in `Tools/docker/compose.yaml`:
 
 | Generation | Tag | Local address | Role |
 | --- | --- | --- | --- |
-| 2 | `web-v2.14.23` | `:8001` | release pin |
-| 3 | `web-v3.0.0-beta.61` | `:8003` (`--profile v3`) | release pin |
+| 3 | `web-v3.0.1` | `:8003` (`--profile v3`) | release pin; the standard |
+| 2 | `web-v2.14.27` | `:8001` | release pin |
 | 2 | `web-v2.14.21` | `:8011` (`--profile legacy`) | compatibility smoke; required, because App Review runs it |
+| 2 | `web-v2.14.23` | `:8031` (`--profile legacy`) | compatibility smoke; recommended (the pin before 2.14.27) |
+| 3 | `web-v3.0.0-beta.68` | `:8073` (`--profile legacy`) | compatibility smoke; recommended (the pin before 3.0.1) |
+| 3 | `web-v3.0.0-beta.61` | `:8063` (`--profile legacy`) | compatibility smoke; recommended (the pin before beta.68) |
 | 3 | `web-v3.0.0-beta.59` | `:8053` (`--profile legacy`) | compatibility smoke; recommended (the pin before beta.61) |
 | 3 | `web-v3.0.0-beta.56` | `:8043` (`--profile legacy`) | compatibility smoke; recommended (the pin before beta.59) |
 | 3 | `web-v3.0.0-beta.49` | `:8033` (`--profile legacy`) | compatibility smoke; recommended (the pin before beta.56) |
 | 3 | `web-v3.0.0-beta.46` | `:8023` (`--profile legacy`) | compatibility smoke; recommended (the pin before beta.49) |
 | 3 | `web-v3.0.0-beta.40` | `:8013` (`--profile legacy`) | compatibility smoke; recommended |
 
-The two release pins are what "both servers" means below. Moving either pin —
-a newer 3.x beta, or 3.0 going stable — means the whole run below again
-against the new tag, and keeping the tag it replaced as a legacy row. How to
+The two release pins are what "both servers" means below. Storyteller 2 stays
+one of them until at least 2 April 2027. Moving either pin means the whole run
+below again against the new tag, and keeping the tag it replaced as a legacy
+row. How to
 bring them up is in the README, under "A local server to talk to".
 
 "All tests" means all of these, each against both servers where it talks to one:
@@ -61,9 +65,9 @@ bring them up is in the README, under "A local server to talk to".
    suites carry captured responses and read-along books from every server
    generation above — in
    `Packages/IssaCore/Tests/Fixtures`, 2.14.21's at the top level, 2.14.23's
-   in `v2-14-23/`, beta.40's in `v3/`, beta.46's in `v3/beta46/`,
-   beta.49's in `v3/beta49/`, beta.56's in `v3/beta56/`, beta.59's in
-   `v3/beta59/` and beta.61's in `v3/beta61/`, and the
+   in `v2-14-23/`, 2.14.27's in `v2-14-27/`, beta.40's in `v3/`, each later
+   beta's in its own folder there (`v3/beta46/` to `v3/beta68/`) and 3.0.1's
+   in `v3/3-0-1/`, and the
    read-along books `readalong.epub` (2.x) and `readalong-v3.epub` (3.x) in
    the `Tests/Fixtures` of `IssaEPUB` and `IssaPlayback`. Two more sets of
    fixtures are held to the same "beside, never in place of" rule:
@@ -79,13 +83,15 @@ bring them up is in the README, under "A local server to talk to".
 2. **The real-alignment suites, with their files present.**
    `RealAlignmentTests` reads a read-along the 2.x server aligned
    (`/tmp/pw2.epub`); `RealAlignmentV3Tests` reads the ones the 3.x servers
-   aligned: beta.61's (`/tmp/pw3.epub`, `/tmp/pw3-loop.epub`), beta.59's
+   aligned: beta.68's (`/tmp/pw3.epub`, `/tmp/pw3-loop.epub`), beta.61's
+   (`/tmp/pw3-beta61.epub`, `/tmp/pw3-loop-beta61.epub`), beta.59's
    (`/tmp/pw3-beta59.epub`, `/tmp/pw3-loop-beta59.epub`), beta.56's
    (`/tmp/pw3-beta56.epub`, `/tmp/pw3-loop-beta56.epub`), beta.49's
    (`/tmp/pw3-beta49.epub`, `/tmp/pw3-loop-beta49.epub`), beta.46's
    (`/tmp/pw3-beta46.epub`, `/tmp/pw3-loop-beta46.epub`) and beta.40's
    (`/tmp/pw3-beta40.epub`, `/tmp/pw3-loop-beta40.epub`), since upgrading a
-   server does not re-align the books it already has. The thirteen files are
+   server does not re-align the books it already has. Books aligned by 3.0.1
+   are still to be added, as the next `pw3`. The fifteen files are
    kept in `Tools/docker/data/real-alignment/<tag>/` (gitignored) and copied
    into `/tmp` before the run. Outside a release run the suites skip when the
    files are absent; `scripts/release-tests.sh` turns that into a failure,
@@ -219,7 +225,7 @@ tests" on Android means all of these:
      pack, is checked and installed, and the pack is removed. An arm64
      emulator will do. `.build/android-pack-check/<label>.txt` is the record.
 2. **The real-alignment suites, with their files present.** `:epub`'s
-   `RealAlignmentTest` and `RealAlignmentV3Test` read the same thirteen
+   `RealAlignmentTest` and `RealAlignmentV3Test` read the same fifteen
    `/tmp/pw*.epub` files as item 2 above, copied from the same place. Under
    the release switch they fail rather than skip when the files are absent.
 3. **Live checks, against each server, on a phone or emulator running Android
@@ -260,27 +266,26 @@ decoded by the other.
 ## Older servers
 
 The pins are what the client is tested against, not a new minimum. Every
-release still works with `web-v2.14.21` and the 3.x betas up to `beta.40`
-(and beta.46, beta.49, beta.56 and beta.59, the pins before beta.61):
+release still works with `web-v2.14.21` and the 3.x betas from `beta.40`
+(and beta.46, beta.49, beta.56, beta.59, beta.61 and beta.68, each a pin before
+3.0.1):
 
-- No code may need a route, field or behaviour that 2.14.21 or beta.40 lacks.
-  Features are detected by what the server answers
+- No code may need a route, field or behaviour that 2.14.21 or beta.40 lacks. A
+  feature they do not have is left out there. Features are detected by what the server answers
   (`Session.probeCapabilities`), never by its version string; any newly
   decoded field is optional; a new probe uses only routes 2.14.21 serves,
   such as `GET /api/v2/user`.
 - Captured responses are added beside the old ones, never in their place, so
-  every unit run keeps decoding 2.14.21's, beta.40's, beta.46's, beta.49's,
-  beta.56's and beta.59's next to the pins'.
+  every unit run keeps decoding 2.14.21's and every beta's next to the pins'.
 - The real-alignment suites read books aligned by the older servers as well
   as the newer ones (item 2).
 - Each release runs `scripts/live-check.sh --fresh` on an iPhone against the
   legacy servers too (`docker compose --profile legacy up -d`, then
-  `setup.mjs` against `:8011`, `:8013`, `:8023`, `:8033`, `:8043` and
-  `:8053`): against 2.14.21 it is required, since App Review's server runs
-  it; against beta.40, beta.46, beta.49, beta.56 and beta.59 it is
-  recommended. Those
+  `setup.mjs` against `:8011`, `:8013`, `:8023`, `:8033`, `:8043`, `:8053`,
+  `:8063` and `:8073`): against 2.14.21 it is required, since App Review's
+  server runs it; against the betas it is recommended. Those
   runs also exercise the older device-approval page in `approve-device.mjs`,
   which the pins' runs no longer reach. An Android release does the same with
   `scripts/android-live-check.sh --fresh`: against 2.14.21 it is required,
-  since Google Play's reviewers use the same server; against beta.40, beta.46,
-  beta.49, beta.56 and beta.59 it is recommended.
+  since Google Play's reviewers use the same server; against the betas it is
+  recommended.

@@ -199,9 +199,9 @@ recreating `storyteller` (after moving its pin, say) leaves Keycloak on a
 namespace that no longer exists, with nothing on :8080 and no error. Follow
 it with `docker compose up -d --force-recreate --no-deps keycloak`.
 
-A Storyteller 3 beta can run beside it, on port 8003, for checking the client
-against both generations. It needs its own **copy** of the library: 3.x
-migrates the database one way, the stable server cannot open the result, and
+Storyteller 3 (`web-v3.0.1`) runs beside it, on port 8003, for checking the
+client against both generations. It needs its own **copy** of the library: 3.x
+migrates the database one way, Storyteller 2 cannot open the result, and
 the copy is tied to the `STORYTELLER_SECRET_KEY` it first boots with.
 
 ```bash
@@ -219,6 +219,7 @@ The older tags the client must still work with run beside them under
 `--profile legacy`: `web-v2.14.21` on port 8011, the version App Review's
 server runs, `web-v2.14.23` (the 2.x pin before 2.14.27) on 8031 (not 8021,
 which macOS's own ftp-proxy holds on localhost),
+`web-v3.0.0-beta.68` (the pin before 3.0.1) on 8073,
 `web-v3.0.0-beta.61` (the pin before beta.68) on 8063,
 `web-v3.0.0-beta.59` (the pin before beta.61) on 8053,
 `web-v3.0.0-beta.56` (the pin before beta.59) on 8043,
@@ -246,13 +247,14 @@ docker compose --profile v3 stop
 [ -e data/storyteller-v3-legacy ] || cp -Rp data/storyteller-v3 data/storyteller-v3-legacy
 # beta.46's copy was taken from data/storyteller-v3 before beta.49 first booted on it,
 # beta.49's before beta.56 did, beta.56's before beta.59 did, beta.59's before
-# beta.61 did, and beta.61's before beta.68 did; 2.14.23's was taken from
-# data/storyteller before 2.14.27 first booted on it.
+# beta.61 did, beta.61's before beta.68 did, and beta.68's before 3.0.1 did;
+# 2.14.23's was taken from data/storyteller before 2.14.27 first booted on it.
 [ -e data/storyteller-v3-beta46 ] || cp -Rp data/storyteller-v3 data/storyteller-v3-beta46
 [ -e data/storyteller-v3-beta49 ] || cp -Rp data/storyteller-v3 data/storyteller-v3-beta49
 [ -e data/storyteller-v3-beta56 ] || cp -Rp data/storyteller-v3 data/storyteller-v3-beta56
 [ -e data/storyteller-v3-beta59 ] || cp -Rp data/storyteller-v3 data/storyteller-v3-beta59
 [ -e data/storyteller-v3-beta61 ] || cp -Rp data/storyteller-v3 data/storyteller-v3-beta61
+[ -e data/storyteller-v3-beta68 ] || cp -Rp data/storyteller-v3 data/storyteller-v3-beta68
 [ -e data/storyteller-v2-14-23 ] || cp -Rp data/storyteller data/storyteller-v2-14-23
 docker compose --profile legacy up -d
 STORYTELLER_URL=http://$(ipconfig getifaddr en0):8011 PUBLIC_HOST=$(ipconfig getifaddr en0) node setup.mjs
@@ -263,6 +265,7 @@ STORYTELLER_URL=http://$(ipconfig getifaddr en0):8043 PUBLIC_HOST=$(ipconfig get
 STORYTELLER_URL=http://$(ipconfig getifaddr en0):8053 PUBLIC_HOST=$(ipconfig getifaddr en0) node setup.mjs
 STORYTELLER_URL=http://$(ipconfig getifaddr en0):8031 PUBLIC_HOST=$(ipconfig getifaddr en0) node setup.mjs
 STORYTELLER_URL=http://$(ipconfig getifaddr en0):8063 PUBLIC_HOST=$(ipconfig getifaddr en0) node setup.mjs
+STORYTELLER_URL=http://$(ipconfig getifaddr en0):8073 PUBLIC_HOST=$(ipconfig getifaddr en0) node setup.mjs
 ```
 
 They are not restarted on their own; `docker compose --profile legacy stop`
@@ -359,17 +362,19 @@ the Mac, would be a second one.
 
 ## Notes on the server
 
-This client is written against Storyteller `web-v2.14.21` and still works
-with it, which is what App Review's server runs. It is tested against
-`web-v2.14.27`, the latest stable tag, and the 3.0 beta line at
-`web-v3.0.0-beta.68`, and still checked against `web-v2.14.23`,
-`web-v3.0.0-beta.61`, `web-v3.0.0-beta.59`,
+This client is built for Storyteller 3 and tested against `web-v3.0.1`. It
+also works with Storyteller 2 from `web-v2.14.21`, which is what App Review's
+server runs, and will until at least 2 April 2027; `web-v2.14.27` is the 2.x
+release it is tested against. It is still checked against `web-v2.14.23`,
+`web-v3.0.0-beta.68`, `web-v3.0.0-beta.61`, `web-v3.0.0-beta.59`,
 `web-v3.0.0-beta.56`, `web-v3.0.0-beta.49`,
 `web-v3.0.0-beta.46` and `web-v3.0.0-beta.40`. It tells
 the generations apart by feature, not by version string: `GET
 /api/v2/server/public` exists only on 3.x, while a self-built 3.x image
 reports its package version, which is still a 2.x number. Where they differ it
-adjusts. Covers come from 3.x's content-addressed image route rather than the
+adjusts. Shelves, category scores and a read-along's grade exist only on 3.x,
+and are left out on 2.x. A place is saved through 3.x's own progress route where
+`/server/public` lists `progress-sync/v3`, and as 2.x takes it everywhere else. Covers come from 3.x's content-addressed image route rather than the
 cover route, which on 3.x only redirects. A status's label is shown where 3.x
 lets an admin rename one. A book with no status, which 3.x allows and does not
 advance, is shelved and advanced as 2.x would have. Settings › Advanced shows
