@@ -1,13 +1,16 @@
 package com.benjaminissa.issareader.app.model
 
+import com.benjaminissa.issareader.app.Answer
 import com.benjaminissa.issareader.app.AppSuite
 import com.benjaminissa.issareader.app.ScriptedServer
 import com.benjaminissa.issareader.app.SharedFixtures
+import com.benjaminissa.issareader.app.StubServer
 import com.benjaminissa.issareader.app.TestTokens
 import com.benjaminissa.issareader.app.close
 import com.benjaminissa.issareader.app.mainTest
 import com.benjaminissa.issareader.app.temporaryDirectory
 import com.benjaminissa.issareader.app.testApp
+import com.benjaminissa.issareader.app.testDownloads
 import com.benjaminissa.issareader.app.testScope
 import com.benjaminissa.issareader.app.waitUntil
 import com.benjaminissa.issareader.core.model.ReadiumLocator
@@ -15,6 +18,7 @@ import com.benjaminissa.issareader.core.networking.Endpoint
 import com.benjaminissa.issareader.core.store.LibraryStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -294,5 +298,38 @@ class LibraryCatalogueLoadingTest : AppSuite() {
         assertEquals(AppModel.LibraryLoad.Settled, app.libraryLoad)
         assertEquals(library.size, app.books.size)
         fixture.tearDown()
+    }
+
+    /**
+     * A widget or a link opens its book as soon as the kept shelf is on
+     * screen. Anything waited for between the shelf and the downloads let a
+     * book that is not on the device ask for itself too soon, and the reader
+     * was told that the session had ended.
+     */
+    @Test
+    fun `whatever opens a book as the kept shelf appears finds the downloads there`() = mainTest {
+        val scope = testScope()
+        val directory = temporaryDirectory("kept-shelf")
+        val server = StubServer { Answer(401) }
+        val address = server.url.toString()
+        LibraryStore(address).use { it.replaceCatalogue(listOf(SharedFixtures.book("Kept", uuid = uuids.first()))) }
+        val tokens = TestTokens()
+        tokens.write("token-A", address)
+        val app = testApp(
+            scope, keychain = tokens,
+            makeDownloads = { url, provider -> testDownloads(url, provider, scope, directory) },
+        )
+        // The link, which is waiting for the shelf.
+        val link = async {
+            while (app.phase != AppModel.Phase.READY) yield()
+            app.downloads != null
+        }
+        app.connect(address)
+
+        assertEquals(listOf(uuids.first()), app.books.map { it.uuid })
+        assertTrue("a book was asked for before there was anything to download it with", link.await())
+        server.close()
+        scope.close()
+        directory.deleteRecursively()
     }
 }

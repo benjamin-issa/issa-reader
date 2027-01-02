@@ -12,10 +12,12 @@ import com.benjaminissa.issareader.core.KeyValueStore
 import com.benjaminissa.issareader.core.Session
 import com.benjaminissa.issareader.core.StorageRoot
 import com.benjaminissa.issareader.core.auth.TokenPersisting
+import com.benjaminissa.issareader.core.download.DownloadManager
 import com.benjaminissa.issareader.core.model.Book
 import com.benjaminissa.issareader.core.networking.ApiClient
 import com.benjaminissa.issareader.core.networking.MonitoredReachability
 import com.benjaminissa.issareader.core.networking.Reachability
+import com.benjaminissa.issareader.core.networking.TokenProviding
 import com.benjaminissa.issareader.playback.MediaBackend
 import com.benjaminissa.issareader.render.android.ReaderFonts
 import kotlinx.coroutines.CoroutineScope
@@ -289,6 +291,7 @@ fun testApp(
     makeSession: ((URI) -> Session)? = null,
     makeBackend: () -> MediaBackend = { ScriptedBackend() },
     probeClient: OkHttpClient = ApiClient.sharedHttpClient,
+    makeDownloads: ((URI, TokenProviding) -> DownloadManager)? = null,
 ): AppModel = AppModel(
     keychain = keychain,
     defaults = defaults,
@@ -297,6 +300,7 @@ fun testApp(
     scope = scope,
     makeSession = makeSession ?: { url -> Session(url, keychain) },
     probeClient = probeClient,
+    makeDownloads = makeDownloads,
 ).also {
     // What the app's graph hands over at launch: the readers' fonts and a
     // scripted engine in place of ExoPlayer.

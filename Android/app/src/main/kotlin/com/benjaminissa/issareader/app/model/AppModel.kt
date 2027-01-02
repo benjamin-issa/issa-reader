@@ -668,7 +668,6 @@ class AppModel(
                 rebuildDerived()
                 phase = Phase.READY
             }
-            openPersonal(session, store)
         }
 
         // After the shelf is on screen. The manager already alive is kept
@@ -687,6 +686,11 @@ class AppModel(
             // over from the last run, which reattaching has just adopted.
             seriesFetchesReattached()
         }
+        // Not between the shelf and the downloads. A widget or a link opens its
+        // book as soon as the shelf is there, and a book that is not on the
+        // device needs `downloads`: a suspension in between let it ask too
+        // soon, and the reader was told that the session had ended.
+        if (store != null && hasCredential) openPersonal(session, store)
 
         if (asksWhereItLeads) followToHttps()
         resumeStoredSession(onSignedIn)

@@ -62,6 +62,40 @@ extension WidgetStorage {
             }
         }
 
+        /// A widget or a link opens its book as soon as the kept shelf is on
+        /// screen. Anything waited for between the shelf and the downloads let a
+        /// book that is not on the device ask for itself too soon, and the
+        /// reader was told that the session had ended.
+        @Test("whatever opens a book as the kept shelf appears finds the downloads there")
+        func theDownloadsAreThereWithTheShelf() async throws {
+            let server = LifecycleServer.make("kept-shelf")
+            defer {
+                LifecycleServer.forget(server)
+                UserDefaults.standard.removeObject(forKey: "issa.account.\(server.absoluteString)")
+            }
+            let store = try LibraryStore(serverKey: server.absoluteString)
+            defer { try? FileManager.default.removeItem(at: store.url) }
+            try await store.replaceCatalogue([SharedFixtures.book("Kept", uuid: LifecycleServer.first)])
+            let tokens = LifecycleTokens()
+            tokens.write("token-A", account: server.absoluteString)
+
+            try await withStoredAddress(server.absoluteString) {
+                let app = AppModel(keychain: tokens, notificationCentre: NotificationCenter())
+                app.serverProbe = { _ in .answered(status: 404) }
+                app.sessionTransport = LifecycleServer.transport()
+                // The link, which is waiting for the shelf.
+                let link = Task { @MainActor in
+                    while app.phase != .ready, !Task.isCancelled { await Task.yield() }
+                    return app.downloads != nil
+                }
+                await app.connect(to: app.serverAddress)
+                link.cancel()
+
+                #expect(app.books.contains { $0.uuid == LifecycleServer.first })
+                #expect(await link.value, "a book was asked for before there was anything to download it with")
+            }
+        }
+
         // MARK: - The device an earlier build locked out
 
         /// Stored `https://host` over a bare host whose server is plain HTTP on

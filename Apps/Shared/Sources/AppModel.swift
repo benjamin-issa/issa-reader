@@ -680,7 +680,6 @@ public final class AppModel {
                 rebuildDerived()
                 phase = .ready
             }
-            await openPersonal(session: session, store: store)
         }
 
         // After the shelf is on screen, not before it. Building a background
@@ -717,6 +716,11 @@ public final class AppModel {
             await self?.downloads?.reattach()
             self?.downloadsDidReattach()
         }
+        // Not between the shelf and the downloads. A widget or a link opens its
+        // book as soon as the shelf is there, and a book that is not on the
+        // device needs `downloads`: an `await` in between let it ask too soon,
+        // and the reader was told that the session had ended.
+        if let store, hasCredential { await openPersonal(session: session, store: store) }
 
         if asksWhereItLeads { await followToHTTPS() }
         await resumeStoredSession()
