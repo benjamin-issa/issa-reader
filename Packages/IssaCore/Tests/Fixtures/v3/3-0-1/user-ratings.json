@@ -1,0 +1,39 @@
+[
+ {
+  "uuid": "78282e3f-027e-4dfe-bed3-a16a771bf1fb",
+  "userId": "94729757-47d6-4f83-a028-45a85a93b6ca",
+  "bookUuid": "31699856-8622-46e3-bb00-276f54818a14",
+  "rating": 4.5,
+  "review": null,
+  "createdAt": "2027-01-02 02:35:29",
+  "updatedAt": "2027-01-02 02:35:29",
+  "dimensions": {
+   "plot": 4,
+   "prose": 5
+  }
+ },
+ {
+  "uuid": "a468e1e9-6078-4dfa-bb6d-39d44a4c62a3",
+  "userId": "94729757-47d6-4f83-a028-45a85a93b6ca",
+  "bookUuid": "7293065a-29b6-450a-b0a5-d677b6596f2d",
+  "rating": 4,
+  "review": "Curiouser and curiouser.",
+  "createdAt": "2027-01-02 02:41:16",
+  "updatedAt": "2027-01-02 02:41:36",
+  "dimensions": {
+   "plot": 4,
+   "prose": 5,
+   "old": 3
+  }
+ },
+ {
+  "uuid": "cc57c87e-c038-45cc-8bc3-bb0bb248afd5",
+  "userId": "94729757-47d6-4f83-a028-45a85a93b6ca",
+  "bookUuid": "f0e27a5d-1b16-4dc3-918a-3a17d390c4bd",
+  "rating": 3.5,
+  "review": null,
+  "createdAt": "2027-01-02 02:41:16",
+  "updatedAt": "2027-01-02 02:41:36",
+  "dimensions": null
+ }
+]

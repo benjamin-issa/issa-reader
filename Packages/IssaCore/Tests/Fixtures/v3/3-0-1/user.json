@@ -1,0 +1,26 @@
+{
+ "id": "94729757-47d6-4f83-a028-45a85a93b6ca",
+ "name": "Issa Admin",
+ "username": "admin",
+ "email": "admin@issa.test",
+ "readOnly": false,
+ "permissions": {
+  "bookCreate": true,
+  "bookDelete": true,
+  "bookDownload": true,
+  "bookList": true,
+  "bookProcess": true,
+  "bookRead": true,
+  "bookUpdate": true,
+  "collectionCreate": true,
+  "inviteDelete": true,
+  "inviteList": true,
+  "settingsUpdate": true,
+  "userCreate": true,
+  "userDelete": true,
+  "userList": true,
+  "userRead": true,
+  "userUpdate": true,
+  "userPasswordReset": true
+ }
+}

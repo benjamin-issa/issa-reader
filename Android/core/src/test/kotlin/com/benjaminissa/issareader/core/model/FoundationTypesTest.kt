@@ -43,7 +43,7 @@ class FoundationTypesTest {
             locations = ReadiumLocator.Locations(progression = 0.5, charOffset = 120),
         )
         val json = IssaJson.encodeToString(locator)
-        assertEquals("""{"href":"OEBPS/ch01.xhtml","type":"application/xhtml+xml","locations":{"progression":0.5,"charOffset":120}}""", json)
+        assertEquals("""{"href":"OEBPS/ch01.xhtml","type":"application/xhtml+xml","locations":{"progression":0.5,"textOffset":120}}""", json)
         assertEquals(locator, IssaJson.decodeFromString<ReadiumLocator>(json))
     }
 

@@ -1,0 +1,364 @@
+[
+ {
+  "uuid": "31699856-8622-46e3-bb00-276f54818a14",
+  "title": "Synthetic Readalong",
+  "id": 867122298196622,
+  "language": "en",
+  "createdAt": "2027-01-02 02:17:38",
+  "updatedAt": "2027-01-02 02:41:36",
+  "publicationDate": null,
+  "alignedByStorytellerVersion": "3.0.1",
+  "alignedAt": "2026-12-12 10:00:00",
+  "alignedWith": "echogarden",
+  "description": null,
+  "rating": null,
+  "subtitle": null,
+  "duration": null,
+  "pageCount": null,
+  "assetDir": "Synthetic Readalong",
+  "coverColorsOverride": null,
+  "releaseDate": null,
+  "authors": [
+   {
+    "uuid": "d1dd1ce2-0f46-49c8-8aa7-7f4ff772f4dc",
+    "id": null,
+    "name": "Invented Author",
+    "fileAs": "Invented Author",
+    "createdAt": "2027-01-02 02:17:38",
+    "updatedAt": "2027-01-02 02:17:38"
+   }
+  ],
+  "narrators": [],
+  "creators": [],
+  "series": [],
+  "tags": [],
+  "collections": [],
+  "identifiers": [],
+  "externalData": [],
+  "status": {
+   "uuid": "4053e708-d794-4473-933d-cdb19c695b16",
+   "name": "Reading",
+   "label": "Reading",
+   "createdAt": "2027-01-02 02:17:15",
+   "updatedAt": "2027-01-02 02:17:15"
+  },
+  "position": {
+   "uuid": "d7b0599d-e69d-4530-b8be-811ef49ad56b",
+   "locator": {
+    "href": "OEBPS/audio/a1.wav",
+    "type": "audio/wav",
+    "locations": {
+     "fragments": [
+      "t=12.5"
+     ],
+     "progression": 0.1,
+     "totalProgression": 0.05
+    }
+   },
+   "timestamp": 1798856313314,
+   "createdAt": "2027-01-02 02:17:52",
+   "updatedAt": "2027-01-02 02:18:24"
+  },
+  "userBookRating": {
+   "rating": 4.5,
+   "review": null,
+   "dimensions": {
+    "plot": 4,
+    "prose": 5
+   }
+  },
+  "alignmentSummary": {
+   "grade": "A",
+   "score": 93,
+   "confidence": 94.1,
+   "sentenceCoverage": 96.4,
+   "audioCoverage": 98.9,
+   "failedChapters": 0,
+   "unalignedAudio": 1,
+   "previousGrade": "C"
+  },
+  "ebook": null,
+  "audiobook": null,
+  "readaloud": {
+   "uuid": "da305185-427c-4d30-a439-2eadce3720bb",
+   "filepath": "/data/assets/Synthetic Readalong/aligned/Synthetic Readalong.epub",
+   "missing": false,
+   "coverOrigin": "unset",
+   "cover": null,
+   "isEpub2": false,
+   "status": "ALIGNED",
+   "currentStage": "TRANSCRIBE_CHAPTERS",
+   "stageProgress": 0,
+   "queuePosition": null,
+   "restartPending": null,
+   "createdAt": "2027-01-02 02:17:38",
+   "updatedAt": "2027-01-02 02:17:38",
+   "fingerprint": "f:8322:1798856258",
+   "pageCount": 3,
+   "duration": 360,
+   "fileSize": 8322,
+   "identifiers": []
+  },
+  "processingJob": {
+   "uuid": "7d7aec8b-bf81-4244-b754-26e87fb9e75a",
+   "bookUuid": "31699856-8622-46e3-bb00-276f54818a14",
+   "type": "align",
+   "status": "RUNNING",
+   "stage": "SYNC_CHAPTERS",
+   "progress": 0.71,
+   "position": 0,
+   "error": null,
+   "createdAt": "2027-01-02 02:41:36",
+   "updatedAt": "2027-01-02 02:41:36",
+   "startedAt": null,
+   "finishedAt": null
+  }
+ },
+ {
+  "uuid": "7293065a-29b6-450a-b0a5-d677b6596f2d",
+  "title": "Alice's Adventures in Wonderland",
+  "id": 3160929086452988,
+  "language": "en",
+  "createdAt": "2027-01-02 02:17:37",
+  "updatedAt": "2027-01-02 02:17:37",
+  "publicationDate": "2008-06-27T00:00:00.000Z",
+  "alignedByStorytellerVersion": null,
+  "alignedAt": null,
+  "alignedWith": null,
+  "description": null,
+  "rating": null,
+  "subtitle": null,
+  "duration": null,
+  "pageCount": null,
+  "assetDir": "Alice's Adventures in Wonderland",
+  "coverColorsOverride": null,
+  "releaseDate": null,
+  "authors": [
+   {
+    "uuid": "af22056f-5b92-42f8-b866-d7d01203762b",
+    "id": null,
+    "name": "Lewis Carroll",
+    "fileAs": "Carroll, Lewis",
+    "createdAt": "2027-01-02 02:17:37",
+    "updatedAt": "2027-01-02 02:17:37"
+   }
+  ],
+  "narrators": [],
+  "creators": [],
+  "series": [],
+  "tags": [
+   {
+    "uuid": "d003f179-d165-4e99-819a-315f162f1826",
+    "name": "Fantasy fiction",
+    "icon": null,
+    "color": null,
+    "createdAt": "2027-01-02 02:17:37",
+    "updatedAt": "2027-01-02 02:17:37"
+   },
+   {
+    "uuid": "f186fc05-f753-48a9-8cfe-d9feac60d078",
+    "name": "Children's stories",
+    "icon": null,
+    "color": null,
+    "createdAt": "2027-01-02 02:17:37",
+    "updatedAt": "2027-01-02 02:17:37"
+   },
+   {
+    "uuid": "c0d41d1b-a7c6-4678-840b-acf6ddf9ca45",
+    "name": "Imaginary places -- Juvenile fiction",
+    "icon": null,
+    "color": null,
+    "createdAt": "2027-01-02 02:17:37",
+    "updatedAt": "2027-01-02 02:17:37"
+   },
+   {
+    "uuid": "fc6c8335-0641-4013-bac5-a5a1a54d2f96",
+    "name": "Alice (Fictitious character from Carroll) -- Juvenile fiction",
+    "icon": null,
+    "color": null,
+    "createdAt": "2027-01-02 02:17:37",
+    "updatedAt": "2027-01-02 02:17:37"
+   }
+  ],
+  "collections": [],
+  "identifiers": [],
+  "externalData": [],
+  "status": {
+   "uuid": "9ac6fc65-069a-4dc1-bf13-dca976232ad6",
+   "name": "Did not finish",
+   "label": "Did not finish",
+   "createdAt": "2027-01-02 02:22:32",
+   "updatedAt": "2027-01-02 02:22:32"
+  },
+  "position": null,
+  "userBookRating": {
+   "rating": 4,
+   "review": "Curiouser and curiouser.",
+   "dimensions": {
+    "plot": 4,
+    "prose": 5,
+    "old": 3
+   }
+  },
+  "alignmentSummary": null,
+  "ebook": {
+   "uuid": "ddb116a5-f25c-4909-ab9c-5406c29be544",
+   "filepath": "/data/assets/Alice's Adventures in Wonderland/text/Alice's Adventures in Wonderland.epub",
+   "missing": false,
+   "coverOrigin": "extracted",
+   "cover": {
+    "sha256": "2a34efaa254af4e36d509c64dc4ca5483c163da89414a3a2dcaaf3e80b331eef",
+    "width": 800,
+    "height": 1104,
+    "blurhash": "LBJ7gfwh.m.P0~of$$V@yYtQv}R6",
+    "colors": [
+     {
+      "r": 198,
+      "g": 82,
+      "b": 48,
+      "fraction": 0.103,
+      "chroma": 0.488
+     },
+     {
+      "r": 192,
+      "g": 171,
+      "b": 145,
+      "fraction": 0.49,
+      "chroma": 0.136
+     },
+     {
+      "r": 121,
+      "g": 111,
+      "b": 80,
+      "fraction": 0.183,
+      "chroma": 0.146
+     },
+     {
+      "r": 50,
+      "g": 47,
+      "b": 43,
+      "fraction": 0.224,
+      "chroma": 0.026
+     }
+    ]
+   },
+   "isEpub2": false,
+   "createdAt": "2027-01-02 02:17:37",
+   "updatedAt": "2027-01-02 02:17:38",
+   "fingerprint": "f:189231:1798856257",
+   "pageCount": 83,
+   "fileSize": 189231,
+   "identifiers": []
+  },
+  "audiobook": null,
+  "readaloud": null,
+  "processingJob": null
+ },
+ {
+  "uuid": "f0e27a5d-1b16-4dc3-918a-3a17d390c4bd",
+  "title": "The Time Machine",
+  "id": 3759049431470150,
+  "language": "en",
+  "createdAt": "2027-01-02 02:17:38",
+  "updatedAt": "2027-01-02 02:17:38",
+  "publicationDate": "2004-10-02T00:00:00.000Z",
+  "alignedByStorytellerVersion": null,
+  "alignedAt": null,
+  "alignedWith": null,
+  "description": null,
+  "rating": null,
+  "subtitle": null,
+  "duration": null,
+  "pageCount": null,
+  "assetDir": "The Time Machine",
+  "coverColorsOverride": null,
+  "releaseDate": null,
+  "authors": [
+   {
+    "uuid": "3d69922a-34c3-461a-a607-c8d4858ac391",
+    "id": null,
+    "name": "H. G. Wells",
+    "fileAs": "Wells, H. G. (Herbert George)",
+    "createdAt": "2027-01-02 02:17:38",
+    "updatedAt": "2027-01-02 02:17:38"
+   }
+  ],
+  "narrators": [],
+  "creators": [],
+  "series": [],
+  "tags": [
+   {
+    "uuid": "0048ebb1-472f-473c-a3cf-35e67171c42f",
+    "name": "Science fiction",
+    "icon": null,
+    "color": null,
+    "createdAt": "2027-01-02 02:17:38",
+    "updatedAt": "2027-01-02 02:17:38"
+   },
+   {
+    "uuid": "216a1bb3-6e92-4cbd-8fe7-b805fc5b27cb",
+    "name": "Time travel -- Fiction",
+    "icon": null,
+    "color": null,
+    "createdAt": "2027-01-02 02:17:38",
+    "updatedAt": "2027-01-02 02:17:38"
+   },
+   {
+    "uuid": "d3dd1d34-f5de-4196-9919-a0b7d3dcf405",
+    "name": "Dystopias -- Fiction",
+    "icon": null,
+    "color": null,
+    "createdAt": "2027-01-02 02:17:38",
+    "updatedAt": "2027-01-02 02:17:38"
+   }
+  ],
+  "collections": [],
+  "identifiers": [],
+  "externalData": [],
+  "status": {
+   "uuid": "e9d7a2e0-515d-4665-a49c-5a89f2dca336",
+   "name": "Lent out",
+   "label": "Lent to a friend",
+   "createdAt": "2027-01-02 02:41:16",
+   "updatedAt": "2027-01-02 02:41:36"
+  },
+  "position": null,
+  "userBookRating": {
+   "rating": 3.5,
+   "review": null,
+   "dimensions": null
+  },
+  "alignmentSummary": null,
+  "ebook": {
+   "uuid": "5b55f210-299b-4bfe-84f8-7f14e523576e",
+   "filepath": "/data/assets/The Time Machine/text/The Time Machine.epub",
+   "missing": false,
+   "coverOrigin": "extracted",
+   "cover": {
+    "sha256": "cc66afbe2f63a33d4482181cf00790baf81f1f52926ebcdbae9c9bb102ec2e80",
+    "width": 650,
+    "height": 1000,
+    "blurhash": "L3H1h=;U$c~BDjt5t6NGWBs:M}R*",
+    "colors": [
+     {
+      "r": 148,
+      "g": 123,
+      "b": 93,
+      "fraction": 1,
+      "chroma": 0.165
+     }
+    ]
+   },
+   "isEpub2": false,
+   "createdAt": "2027-01-02 02:17:38",
+   "updatedAt": "2027-01-02 02:17:38",
+   "fingerprint": "f:306944:1798856258",
+   "pageCount": 103,
+   "fileSize": 306944,
+   "identifiers": []
+  },
+  "audiobook": null,
+  "readaloud": null,
+  "processingJob": null
+ }
+]

@@ -1,0 +1,430 @@
+[
+ {
+  "uuid": "4b3de226-d2c5-4e13-8c4f-1a73cdc11b41",
+  "userId": "94729757-47d6-4f83-a028-45a85a93b6ca",
+  "name": "Every kind of rule",
+  "description": null,
+  "filter": {
+   "type": "and",
+   "children": [
+    {
+     "type": "condition",
+     "field": "title",
+     "operator": "contains",
+     "value": "Alice"
+    },
+    {
+     "type": "condition",
+     "field": "subtitle",
+     "operator": "notContains",
+     "value": "x"
+    },
+    {
+     "type": "condition",
+     "field": "title",
+     "operator": "startsWith",
+     "value": "A"
+    },
+    {
+     "type": "condition",
+     "field": "title",
+     "operator": "endsWith",
+     "value": "d"
+    },
+    {
+     "type": "condition",
+     "field": "description",
+     "operator": "isNot",
+     "value": "x"
+    },
+    {
+     "type": "condition",
+     "field": "language",
+     "operator": "isAnyOf",
+     "value": [
+      "en",
+      "fr"
+     ]
+    },
+    {
+     "type": "condition",
+     "field": "alignedWith",
+     "operator": "isNoneOf",
+     "value": [
+      "x"
+     ]
+    },
+    {
+     "type": "condition",
+     "field": "review",
+     "operator": "contains",
+     "value": "curious"
+    },
+    {
+     "type": "condition",
+     "field": "review",
+     "operator": "isNotEmpty"
+    },
+    {
+     "type": "condition",
+     "field": "search",
+     "operator": "contains",
+     "value": "Carroll"
+    },
+    {
+     "type": "condition",
+     "field": "pageCount",
+     "operator": "greaterThan",
+     "value": 300
+    },
+    {
+     "type": "condition",
+     "field": "duration",
+     "operator": "between",
+     "value": [
+      3600,
+      21600
+     ]
+    },
+    {
+     "type": "condition",
+     "field": "fileSize",
+     "operator": "lessOrEqual",
+     "value": 104857600,
+     "format": "ebook"
+    },
+    {
+     "type": "condition",
+     "field": "duration",
+     "operator": "greaterThan",
+     "value": {
+      "ref": {
+       "field": "pageCount"
+      },
+      "factor": 0.8
+     }
+    },
+    {
+     "type": "condition",
+     "field": "pageCount",
+     "operator": "between",
+     "value": [
+      100,
+      {
+       "ref": {
+        "field": "seriesPosition"
+       }
+      }
+     ]
+    },
+    {
+     "type": "condition",
+     "field": "pageCount",
+     "operator": "lessThan",
+     "value": {
+      "ref": {
+       "format": "readaloud"
+      }
+     },
+     "format": "ebook"
+    },
+    {
+     "type": "condition",
+     "field": "userRating",
+     "operator": "greaterOrEqual",
+     "value": 4,
+     "qualifier": "prose"
+    },
+    {
+     "type": "condition",
+     "field": "userRating",
+     "operator": "isEmpty"
+    },
+    {
+     "type": "condition",
+     "field": "readingPosition",
+     "operator": "lessThan",
+     "value": 0.5
+    },
+    {
+     "type": "condition",
+     "field": "seriesPosition",
+     "operator": "is",
+     "value": 1
+    },
+    {
+     "type": "condition",
+     "field": "publicationDate",
+     "operator": "before",
+     "value": "1900-01-01"
+    },
+    {
+     "type": "condition",
+     "field": "createdAt",
+     "operator": "after",
+     "value": "2026-12-01"
+    },
+    {
+     "type": "condition",
+     "field": "lastRead",
+     "operator": "between",
+     "value": [
+      "2026-01-01",
+      "2027-01-01"
+     ]
+    },
+    {
+     "type": "condition",
+     "field": "releaseDate",
+     "operator": "isEmpty"
+    },
+    {
+     "type": "condition",
+     "field": "status",
+     "operator": "is",
+     "value": "9ac6fc65-069a-4dc1-bf13-dca976232ad6"
+    },
+    {
+     "type": "condition",
+     "field": "status",
+     "operator": "isNoneOf",
+     "value": [
+      "e9d7a2e0-515d-4665-a49c-5a89f2dca336",
+      "1feb88d8-fe89-49ba-be66-96747559cd1b"
+     ]
+    },
+    {
+     "type": "condition",
+     "field": "status",
+     "operator": "isEmpty"
+    },
+    {
+     "type": "condition",
+     "field": "authors",
+     "operator": "includes",
+     "value": [
+      "af22056f-5b92-42f8-b866-d7d01203762b"
+     ]
+    },
+    {
+     "type": "condition",
+     "field": "tags",
+     "operator": "includesAll",
+     "value": [
+      "d003f179-d165-4e99-819a-315f162f1826"
+     ]
+    },
+    {
+     "type": "condition",
+     "field": "tags",
+     "operator": "excludes",
+     "value": [
+      "d003f179-d165-4e99-819a-315f162f1826"
+     ]
+    },
+    {
+     "type": "condition",
+     "field": "collections",
+     "operator": "isNotEmpty"
+    },
+    {
+     "type": "condition",
+     "field": "creators",
+     "operator": "includes",
+     "value": [
+      "af22056f-5b92-42f8-b866-d7d01203762b"
+     ],
+     "qualifier": "trl"
+    },
+    {
+     "type": "condition",
+     "field": "creators",
+     "operator": "intersects",
+     "value": {
+      "ref": {
+       "qualifier": "nrt"
+      }
+     },
+     "qualifier": "aut"
+    },
+    {
+     "type": "condition",
+     "field": "authors",
+     "aggregate": "count",
+     "operator": "greaterOrEqual",
+     "value": 2
+    },
+    {
+     "type": "condition",
+     "field": "tags",
+     "aggregate": "count",
+     "operator": "between",
+     "value": [
+      1,
+      4
+     ]
+    },
+    {
+     "type": "condition",
+     "field": "format",
+     "operator": "is",
+     "value": "readaloud"
+    },
+    {
+     "type": "condition",
+     "field": "alignmentGrade",
+     "operator": "isAnyOf",
+     "value": [
+      "S",
+      "A"
+     ]
+    },
+    {
+     "type": "condition",
+     "field": "alignmentPreviousGrade",
+     "operator": "isNot",
+     "value": "F"
+    },
+    {
+     "type": "condition",
+     "field": "alignmentSentenceCoverage",
+     "operator": "greaterOrEqual",
+     "value": 90
+    },
+    {
+     "type": "condition",
+     "field": "identifiers",
+     "operator": "isNotEmpty"
+    }
+   ]
+  },
+  "orderBy": "title",
+  "orderDirection": "asc",
+  "limitCount": null,
+  "createdAt": "2027-01-02 02:41:36",
+  "updatedAt": "2027-01-02 02:41:36",
+  "icon": null,
+  "color": null,
+  "books": [],
+  "filterIssues": []
+ },
+ {
+  "uuid": "2f33aaf6-7e7c-4f72-8f83-abd6400308d8",
+  "userId": "94729757-47d6-4f83-a028-45a85a93b6ca",
+  "name": "Groups",
+  "description": null,
+  "filter": {
+   "type": "or",
+   "children": [
+    {
+     "type": "condition",
+     "field": "title",
+     "operator": "contains",
+     "value": "Alice"
+    },
+    {
+     "type": "and",
+     "children": [
+      {
+       "type": "condition",
+       "field": "pageCount",
+       "operator": "greaterThan",
+       "value": 300
+      },
+      {
+       "type": "not",
+       "child": {
+        "type": "condition",
+        "field": "tags",
+        "operator": "includesAll",
+        "value": [
+         "d003f179-d165-4e99-819a-315f162f1826"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "type": "not",
+     "child": {
+      "type": "or",
+      "children": [
+       {
+        "type": "condition",
+        "field": "status",
+        "operator": "is",
+        "value": "9ac6fc65-069a-4dc1-bf13-dca976232ad6"
+       },
+       {
+        "type": "condition",
+        "field": "publicationDate",
+        "operator": "before",
+        "value": "1900-01-01"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "orderBy": "createdAt",
+  "orderDirection": "desc",
+  "limitCount": 25,
+  "createdAt": "2027-01-02 02:41:36",
+  "updatedAt": "2027-01-02 02:41:36",
+  "icon": null,
+  "color": null,
+  "books": [],
+  "filterIssues": []
+ },
+ {
+  "uuid": "34a8d867-9988-4118-9b54-53520bb87590",
+  "userId": "94729757-47d6-4f83-a028-45a85a93b6ca",
+  "name": "Seaside holiday",
+  "description": null,
+  "filter": null,
+  "orderBy": "position",
+  "orderDirection": "asc",
+  "limitCount": null,
+  "createdAt": "2027-01-02 02:41:36",
+  "updatedAt": "2027-01-02 02:41:36",
+  "icon": "sun",
+  "color": "#BF9100",
+  "books": [
+   {
+    "bookUuid": "f0e27a5d-1b16-4dc3-918a-3a17d390c4bd",
+    "position": 0
+   },
+   {
+    "bookUuid": "7293065a-29b6-450a-b0a5-d677b6596f2d",
+    "position": 1
+   }
+  ],
+  "filterIssues": []
+ },
+ {
+  "uuid": "4df4f26b-f863-461d-9197-78515139c30d",
+  "userId": "94729757-47d6-4f83-a028-45a85a93b6ca",
+  "name": "Did not finish",
+  "description": null,
+  "filter": {
+   "type": "and",
+   "children": [
+    {
+     "type": "condition",
+     "field": "status",
+     "operator": "is",
+     "value": "9ac6fc65-069a-4dc1-bf13-dca976232ad6"
+    }
+   ]
+  },
+  "orderBy": "createdAt",
+  "orderDirection": "desc",
+  "limitCount": null,
+  "createdAt": "2027-01-02 02:41:36",
+  "updatedAt": "2027-01-02 02:41:36",
+  "icon": null,
+  "color": null,
+  "books": [],
+  "filterIssues": []
+ }
+]

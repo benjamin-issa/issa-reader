@@ -1,0 +1,50 @@
+[
+ {
+  "uuid": "fa757567-1bf3-48ec-be43-c634b5efc6bb",
+  "name": "To read",
+  "isDefault": true,
+  "createdAt": "2027-01-02 02:17:15",
+  "updatedAt": "2027-01-02 02:17:15",
+  "label": "To read"
+ },
+ {
+  "uuid": "4053e708-d794-4473-933d-cdb19c695b16",
+  "name": "Reading",
+  "isDefault": false,
+  "createdAt": "2027-01-02 02:17:15",
+  "updatedAt": "2027-01-02 02:17:15",
+  "label": "Reading"
+ },
+ {
+  "uuid": "95f71a64-2a92-4669-af11-06048c4207be",
+  "name": "Read",
+  "isDefault": false,
+  "createdAt": "2027-01-02 02:17:15",
+  "updatedAt": "2027-01-02 02:17:15",
+  "label": "Read"
+ },
+ {
+  "uuid": "9ac6fc65-069a-4dc1-bf13-dca976232ad6",
+  "name": "Did not finish",
+  "isDefault": false,
+  "createdAt": "2027-01-02 02:22:32",
+  "updatedAt": "2027-01-02 02:22:32",
+  "label": "Did not finish"
+ },
+ {
+  "uuid": "e9d7a2e0-515d-4665-a49c-5a89f2dca336",
+  "name": "Lent out",
+  "isDefault": false,
+  "createdAt": "2027-01-02 02:41:16",
+  "updatedAt": "2027-01-02 02:41:36",
+  "label": "Lent to a friend"
+ },
+ {
+  "uuid": "1feb88d8-fe89-49ba-be66-96747559cd1b",
+  "name": "Someday",
+  "isDefault": false,
+  "createdAt": "2027-01-02 02:41:16",
+  "updatedAt": "2027-01-02 02:41:16",
+  "label": "Someday"
+ }
+]

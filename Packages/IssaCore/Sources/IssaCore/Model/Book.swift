@@ -80,6 +80,11 @@ public struct Book: Codable, Hashable, Sendable, Identifiable {
     public var audiobook: AudiobookFormat?
     public var readaloud: ReadaloudFormat?
 
+    /// How well the read-along came out. 3.x only.
+    public var alignmentSummary: AlignmentSummary?
+    /// What a 3.x server is doing to the book now. 2.x says it on `readaloud`.
+    public var processingJob: ProcessingJob?
+
     /// Set only on a book the reader added from their own files, and never by
     /// a server: `LibraryService` strips it from everything it decodes, so a
     /// catalogue cannot make one of its books look like a file on this device.
@@ -99,6 +104,7 @@ public struct Book: Codable, Hashable, Sendable, Identifiable {
         case series, tags, collections, identifiers, externalData
         case status, position
         case ebook, audiobook, readaloud
+        case alignmentSummary, processingJob
         // A name no Storyteller version sends, so a server's own field can
         // never land here by coincidence; one sent on purpose is stripped.
         case localCopy = "issaLocal"

@@ -135,7 +135,7 @@ struct StorytellerDateFormatRegressionTests {
 struct RatingContractTests {
     @Test("a rating write encodes only the fields that were set")
     func encodesSparsely() throws {
-        let onlyScore = LibraryMutationService.Rating(rating: 4)
+        let onlyScore = LibraryMutationService.RatingBody(values: .init(rating: 4), fields: [.rating])
         let json = try JSONSerialization.jsonObject(
             with: JSONEncoder().encode(onlyScore),
         ) as? [String: Any]
@@ -143,6 +143,8 @@ struct RatingContractTests {
         // The server answers 405, not 400, for a body it dislikes, so sending
         // an explicit null review where none was given is worth avoiding.
         #expect(json?["review"] == nil)
+        // Nor does Storyteller 2, which has no scores, hear of them.
+        #expect(json?.keys.count == 1)
     }
 
     @Test("decodes the full row the server returns")
@@ -153,7 +155,7 @@ struct RatingContractTests {
          "rating":4,"review":null,
          "createdAt":"2026-08-30 09:13:48","updatedAt":"2026-08-30 09:13:48"}
         """.utf8)
-        let rating = try JSONDecoder().decode(LibraryMutationService.Rating.self, from: json)
+        let rating = try JSONDecoder().decode(PersonalRating.self, from: json)
         #expect(rating.rating == 4)
         #expect(rating.review == nil)
     }

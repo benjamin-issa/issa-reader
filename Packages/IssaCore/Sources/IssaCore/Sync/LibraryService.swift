@@ -98,21 +98,43 @@ public struct LibraryService: Sendable {
         try await client.get(Endpoint.statuses)
     }
 
-    /// This user's ratings, as book uuid to score.
+    /// What this user thinks of each book they have said anything about: book
+    /// uuid to rating.
     ///
     /// One request for the whole library rather than one per book — the detail
     /// screen and the library grid both want them.
     ///
-    /// Each put on the five-star scale here, where it arrives: from this
-    /// dictionary a rating is persisted, reloaded at every launch and handed
-    /// to every surface that draws stars. See `StarRating`.
-    public func myRatings() async throws -> [String: Double] {
-        struct Row: Decodable { let bookUuid: String?; let rating: Double? }
+    /// Each put on the five-star scale here, where it arrives (`PersonalRating`
+    /// does it as it is decoded): from this dictionary a rating is persisted,
+    /// reloaded at every launch and handed to every surface that draws stars.
+    /// See `StarRating`.
+    public func myRatings() async throws -> [String: PersonalRating] {
+        struct Row: Decodable {
+            let bookUuid: String?
+            let rating: PersonalRating
+            private enum CodingKeys: String, CodingKey { case bookUuid }
+            init(from decoder: any Decoder) throws {
+                bookUuid = try? decoder.container(keyedBy: CodingKeys.self).decodeIfPresent(String.self, forKey: .bookUuid)
+                rating = try PersonalRating(from: decoder)
+            }
+        }
         let rows: [Row] = try await client.get(Endpoint.userRatings)
         return rows.reduce(into: [:]) { result, row in
-            if let uuid = row.bookUuid, let rating = row.rating.flatMap(StarRating.clamped) {
-                result[uuid] = rating
-            }
+            if let uuid = row.bookUuid, !row.rating.isEmpty { result[uuid] = row.rating }
+        }
+    }
+
+    /// The categories this user scores books in, on 3.x: their own, or the
+    /// server's where they have chosen none.
+    ///
+    /// - Returns: nil from a server that has no such thing.
+    public func ratingDimensions() async throws -> [RatingDimension]? {
+        struct Settings: Decodable { let ratingDimensions: [RatingDimension]? }
+        do {
+            let settings: Settings = try await client.get(Endpoint.V3.userSettings)
+            return settings.ratingDimensions.flatMap { $0.isEmpty ? nil : $0 } ?? RatingDimension.standard
+        } catch StorytellerError.notFound {
+            return nil
         }
     }
 

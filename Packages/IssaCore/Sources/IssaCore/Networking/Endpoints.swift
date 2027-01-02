@@ -44,6 +44,8 @@ public enum Endpoint {
     public static func positions(_ uuid: String) -> String { "/api/v2/books/\(uuid)/positions" }
     public static func rating(_ uuid: String) -> String { "/api/v2/books/\(uuid)/rating" }
     public static func status(_ uuid: String) -> String { "/api/v2/books/\(uuid)/status" }
+    /// POST starts the making of a book's read-along, and DELETE stops it.
+    public static func process(_ uuid: String) -> String { "/api/v2/books/\(uuid)/process" }
     /// Bulk status change, for multi-select in the library.
     public static let bulkStatus = "/api/v2/books/status"
 
@@ -77,6 +79,13 @@ public enum Endpoint {
         public static func progress(_ uuid: String) -> String { "/api/v3/books/\(uuid)/progress" }
         public static let homeSections = "/api/v2/home/sections"
         public static let shelves = "/api/v2/shelves"
+        public static func shelf(_ uuid: String) -> String { "/api/v2/shelves/\(uuid)" }
+        /// What a shelf holds, which for a smart one is what matches now.
+        public static func shelfBooks(_ uuid: String) -> String { "/api/v2/shelves/\(uuid)/books" }
+        /// What rules that have not been saved would gather.
+        public static let shelfPreview = "/api/v2/shelves/preview"
+        /// The reader's own settings on the website, their rating categories among them.
+        public static let userSettings = "/api/v2/user/settings"
         public static let sidebar = "/api/v2/sidebar"
         public static let libraryFacets = "/api/v2/library/facets"
         public static let nextUp = "/api/v2/books/next-up"

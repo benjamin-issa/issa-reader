@@ -1,0 +1,16 @@
+{
+ "ratingDimensions": [
+  {
+   "id": "plot",
+   "label": "Plot"
+  },
+  {
+   "id": "prose",
+   "label": "Prose"
+  },
+  {
+   "id": "narration",
+   "label": "Narration"
+  }
+ ]
+}

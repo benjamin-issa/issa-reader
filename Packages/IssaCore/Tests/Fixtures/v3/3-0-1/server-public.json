@@ -1,0 +1,14 @@
+{
+ "id": "716db9f7-909b-4dbf-81af-d40b40964bbf",
+ "publicUrl": "https://storyteller.test",
+ "capabilities": [
+  "book-upload",
+  "media-manage",
+  "metadata-edit",
+  "opds",
+  "progress-sync",
+  "progress-sync/v3",
+  "readaloud-process"
+ ],
+ "publicKey": "MCowBQYDK2VwAyEAhHhOfW3buRBNc0y5ZLw9w9lJVWorka67TFlAUiNTJdE="
+}

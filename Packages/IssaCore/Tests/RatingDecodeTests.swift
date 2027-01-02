@@ -54,7 +54,7 @@ struct RatingDecodeTests {
 
         let ratings = try await LibraryService(client: client).myRatings()
 
-        #expect(ratings == ["huge": 5, "negative": 0, "over": 5, "fine": 4])
+        #expect(ratings.mapValues(\.rating) == ["huge": 5, "negative": 0, "over": 5, "fine": 4])
     }
 
     @Test("whole stars are safe for any number at all", arguments: [

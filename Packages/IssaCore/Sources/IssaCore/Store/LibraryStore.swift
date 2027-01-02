@@ -37,6 +37,12 @@ public actor LibraryStore {
     /// Keyed by server so signing into a different one does not inherit a
     /// stranger's shelves.
     public init(serverKey: String, directory: URL? = nil) throws {
+        try self.init(serverKey: serverKey, directory: directory, upTo: nil)
+    }
+
+    /// - Parameter version: the last migration to run: a store as an older build
+    ///   left it, for a test to open with this one.
+    init(serverKey: String, directory: URL?, upTo version: String?) throws {
         let base = directory ?? Self.defaultDirectory()
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         url = base.appending(path: "library-\(Self.filename(for: serverKey)).sqlite")
@@ -45,7 +51,7 @@ public actor LibraryStore {
         // The widget and any extension may read while a download task writes.
         configuration.busyMode = .timeout(5)
         dbQueue = try DatabaseQueue(path: url.path, configuration: configuration)
-        try Self.migrator.migrate(dbQueue)
+        if let version { try Self.migrator.migrate(dbQueue, upTo: version) } else { try Self.migrator.migrate(dbQueue) }
         // Here as well as when a line is added: a reader who turned the
         // history off adds none, and what was kept before still goes in time.
         let oldest = Date().timeIntervalSince1970 * 1000 - HistoryRecorder.keptMilliseconds
@@ -303,6 +309,25 @@ public actor LibraryStore {
             }
         }
 
+        // What the reader thinks of a book, whole: a review and the scores beside
+        // the stars `rating` held, which are brought over. And the few other
+        // things that are the account's and not a book's: its shelves, the
+        // categories it scores in.
+        migrator.registerMigration("v11-personal") { db in
+            try db.create(table: "personalRating") { t in
+                t.column("bookUUID", .text).primaryKey()
+                t.column("json", .blob).notNull()
+            }
+            try db.execute(sql: """
+                INSERT INTO personalRating (bookUUID, json)
+                SELECT bookUUID, '{"rating":' || value || '}' FROM rating
+                """)
+            try db.create(table: "accountValue") { t in
+                t.column("key", .text).primaryKey()
+                t.column("json", .blob).notNull()
+            }
+        }
+
         return migrator
     }
 
@@ -445,6 +470,8 @@ public actor LibraryStore {
             try db.execute(sql: "DELETE FROM book")
             try db.execute(sql: "DELETE FROM mutation")
             try db.execute(sql: "DELETE FROM rating")
+            try db.execute(sql: "DELETE FROM personalRating")
+            try db.execute(sql: "DELETE FROM accountValue")
             try db.execute(sql: "DELETE FROM audioAnchor")
             // Where one reader has been is nobody else's to see.
             try db.execute(sql: "DELETE FROM history")
@@ -452,37 +479,87 @@ public actor LibraryStore {
         }
     }
 
-    /// This user's ratings, as book uuid to score.
-    public func ratings() throws -> [String: Double] {
+    /// What this user thinks of each book they have said anything about.
+    public func ratings() throws -> [String: PersonalRating] {
         try dbQueue.read { db in
-            try Row.fetchAll(db, sql: "SELECT bookUUID, value FROM rating")
+            try Row.fetchAll(db, sql: "SELECT bookUUID, json FROM personalRating")
                 .reduce(into: [:]) { result, row in
-                    result[row["bookUUID"] as String] = row["value"] as Double
+                    guard let rating = try? JSONDecoder().decode(PersonalRating.self, from: Self.data(row["json"]))
+                    else { return }
+                    result[row["bookUUID"] as String] = rating
                 }
         }
     }
 
-    /// Records a rating, or removes it when the reader clears one.
-    public func setRating(_ value: Double?, forBook uuid: String) throws {
+    /// Text or bytes: the migration wrote one, and everything since the other.
+    private static func data(_ value: DatabaseValue) -> Data {
+        Data.fromDatabaseValue(value) ?? Data((String.fromDatabaseValue(value) ?? "").utf8)
+    }
+
+    /// Records a rating, or removes it once nothing is left of it.
+    public func setRating(_ rating: PersonalRating?, forBook uuid: String) throws {
+        let json = try rating.flatMap { $0.isEmpty ? nil : try JSONEncoder().encode($0) }
         try dbQueue.write { db in
-            if let value {
+            if let json {
                 try db.execute(
-                    sql: "INSERT OR REPLACE INTO rating (bookUUID, value) VALUES (?, ?)",
-                    arguments: [uuid, value])
+                    sql: "INSERT OR REPLACE INTO personalRating (bookUUID, json) VALUES (?, ?)",
+                    arguments: [uuid, json])
             } else {
-                try db.execute(sql: "DELETE FROM rating WHERE bookUUID = ?", arguments: [uuid])
+                try db.execute(sql: "DELETE FROM personalRating WHERE bookUUID = ?", arguments: [uuid])
             }
         }
     }
 
     /// Replaces the whole set, for a refresh that has the server's answer.
-    public func replaceRatings(_ ratings: [String: Double]) throws {
+    public func replaceRatings(_ ratings: [String: PersonalRating]) throws {
+        let rows = try ratings.filter { !$0.value.isEmpty }.mapValues { try JSONEncoder().encode($0) }
         try dbQueue.write { db in
-            try db.execute(sql: "DELETE FROM rating")
-            for (uuid, value) in ratings {
+            try db.execute(sql: "DELETE FROM personalRating")
+            for (uuid, json) in rows {
                 try db.execute(
-                    sql: "INSERT OR REPLACE INTO rating (bookUUID, value) VALUES (?, ?)",
-                    arguments: [uuid, value])
+                    sql: "INSERT OR REPLACE INTO personalRating (bookUUID, json) VALUES (?, ?)",
+                    arguments: [uuid, json])
+            }
+        }
+    }
+
+    /// Writes stars where 1.14.0 kept them. Tests only.
+    func setStarsAsOlderBuildForTesting(_ stars: [String: Double]) throws {
+        try dbQueue.write { db in
+            for (uuid, value) in stars {
+                try db.execute(sql: "INSERT INTO rating (bookUUID, value) VALUES (?, ?)", arguments: [uuid, value])
+            }
+        }
+    }
+
+    // MARK: - The account's own
+
+    /// What is kept for the account beside its books, each under a name.
+    public enum AccountKey: String, Sendable {
+        /// `[Shelf]`.
+        case shelves
+        /// What each smart shelf held when last asked: `[String: [String]]`.
+        case smartShelfBooks
+        /// `[RatingDimension]`, from a server that has such a thing.
+        case ratingDimensions
+    }
+
+    public func accountValue<Value: Decodable & Sendable>(_ key: AccountKey, as type: Value.Type = Value.self) throws -> Value? {
+        try dbQueue.read { db in
+            try Data.fetchOne(db, sql: "SELECT json FROM accountValue WHERE key = ?", arguments: [key.rawValue])
+        }.flatMap { try? JSONDecoder().decode(Value.self, from: $0) }
+    }
+
+    /// Keeps a value, or forgets it for nil.
+    public func setAccountValue<Value: Encodable & Sendable>(_ value: Value?, for key: AccountKey) throws {
+        let json = try value.map { try JSONEncoder().encode($0) }
+        try dbQueue.write { db in
+            if let json {
+                try db.execute(
+                    sql: "INSERT OR REPLACE INTO accountValue (key, json) VALUES (?, ?)",
+                    arguments: [key.rawValue, json])
+            } else {
+                try db.execute(sql: "DELETE FROM accountValue WHERE key = ?", arguments: [key.rawValue])
             }
         }
     }

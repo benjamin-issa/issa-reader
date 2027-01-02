@@ -169,7 +169,7 @@ public struct BookPrimaryAction: Equatable, Sendable {
     /// line to hear it" over a book still being aligned is a lie the reader
     /// discovers by tapping.
     public func includesNarration(of book: Book) -> Bool {
-        format == .readaloud && book.readaloud?.isAligned == true
+        format == .readaloud && book.hasFinishedReadalong
     }
 
     /// The line beneath the button. Only a failure has one — and until now the

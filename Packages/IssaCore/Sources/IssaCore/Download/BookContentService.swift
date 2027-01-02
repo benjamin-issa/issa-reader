@@ -356,7 +356,7 @@ public struct BookContentService: Sendable {
     public static func preferredReadingFormat(for book: Book) -> Format? {
         let readaloudUsable = servesReadaloud(book)
         let ebookUsable = book.ebook != nil && book.ebook?.missing != true
-        if readaloudUsable, book.readaloud?.isAligned == true { return .readaloud }
+        if readaloudUsable, book.hasFinishedReadalong { return .readaloud }
         if ebookUsable { return .ebook }
         if readaloudUsable { return .readaloud }
         return nil
@@ -376,7 +376,7 @@ public struct BookContentService: Sendable {
     /// (`ReadAlongOffer`). One still being aligned is not it: the same
     /// megabytes, and no voice at the end of them.
     public static func servesAlignedReadaloud(_ book: Book) -> Bool {
-        servesReadaloud(book) && book.readaloud?.isAligned == true
+        servesReadaloud(book) && book.hasFinishedReadalong
     }
 
     /// Whether an ebook on the device is opened ahead of a read-along that

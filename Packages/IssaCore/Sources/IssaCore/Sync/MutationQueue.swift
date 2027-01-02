@@ -240,6 +240,26 @@ public actor MutationQueue {
         }
     }
 
+    /// Records a change to a rating, with whatever else about it is still
+    /// waiting to be sent.
+    ///
+    /// The queue keeps one rating per book, the newest. That was the whole of it
+    /// while stars were all there was: a review written offline and then a star
+    /// tapped would have been sent as the star alone.
+    @discardableResult
+    public func enqueueRating(_ change: MutationDrain.RatingPayload, bookUUID: String) throws -> Bool {
+        guard !retired else { throw Retired() }
+        let waiting = try dbQueue.read { db in
+            try Row.fetchOne(
+                db, sql: "SELECT payload FROM mutation WHERE bookUUID = ? AND kind = ?",
+                arguments: [bookUUID, Kind.rating.rawValue])
+        }
+        let earlier = (waiting?["payload"] as Data?)
+            .flatMap { try? JSONDecoder().decode(MutationDrain.RatingPayload.self, from: $0) }
+        return try enqueue(
+            .rating, bookUUID: bookUUID, payload: JSONEncoder().encode(earlier.map(change.following) ?? change))
+    }
+
     /// How new the queued row is, from its column or from its payload.
     ///
     /// The guard above used to be `let held = existing?["ordering"] as Double?`,
@@ -386,9 +406,35 @@ public struct MutationDrain: Sendable {
         public init(status: String) { self.status = status }
     }
 
+    /// A change to what the reader thinks of a book: the parts that changed, and
+    /// what they are now.
     public struct RatingPayload: Codable, Sendable {
         public let rating: Double?
-        public init(rating: Double?) { self.rating = rating }
+        public let review: String?
+        public let dimensions: [String: Double]?
+        /// Nil in a row an older build queued, which knew only of stars.
+        public let fields: Set<PersonalRating.Field>?
+
+        public init(_ values: PersonalRating, changing fields: Set<PersonalRating.Field>) {
+            rating = values.rating
+            review = values.words
+            dimensions = values.scores.isEmpty ? nil : values.scores
+            self.fields = fields
+        }
+
+        var values: PersonalRating { .init(rating: rating, review: review, dimensions: dimensions) }
+        var changed: Set<PersonalRating.Field> { fields ?? [.rating] }
+
+        /// This change after one still waiting to be sent: both, and this one's
+        /// word where they are about the same part.
+        func following(_ earlier: RatingPayload) -> RatingPayload {
+            var merged = values
+            let kept = earlier.changed.subtracting(changed)
+            if kept.contains(.rating) { merged.rating = earlier.rating }
+            if kept.contains(.review) { merged.review = earlier.review }
+            if kept.contains(.dimensions) { merged.dimensions = earlier.dimensions }
+            return RatingPayload(merged, changing: changed.union(earlier.changed))
+        }
     }
 
     /// Attempts every pending write, oldest first.
@@ -608,14 +654,8 @@ public struct MutationDrain: Sendable {
             try await client.put(Endpoint.status(item.bookUUID), body: payload)
         case .rating:
             let payload = try JSONDecoder().decode(RatingPayload.self, from: item.payload)
-            if let rating = payload.rating {
-                try await client.put(
-                    Endpoint.rating(item.bookUUID),
-                    body: LibraryMutationService.Rating(rating: rating),
-                )
-            } else {
-                try await client.delete(Endpoint.rating(item.bookUUID))
-            }
+            try await LibraryMutationService(client: client)
+                .setRating(payload.values, changing: payload.changed, for: item.bookUUID)
         }
     }
 

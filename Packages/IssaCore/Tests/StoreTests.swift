@@ -553,13 +553,13 @@ struct RatingPersistenceTests {
         defer { try? FileManager.default.removeItem(at: directory) }
 
         let store = try LibraryStore(serverKey: "http://example.test", directory: directory)
-        try await store.setRating(4.5, forBook: "book-a")
-        try await store.setRating(2, forBook: "book-b")
+        try await store.setRating(.init(rating: 4.5, review: "Kept me up.", dimensions: ["plot": 4]), forBook: "book-a")
+        try await store.setRating(.init(rating: 2), forBook: "book-b")
 
         let reopened = try LibraryStore(serverKey: "http://example.test", directory: directory)
         let ratings = try await reopened.ratings()
-        #expect(ratings["book-a"] == 4.5)
-        #expect(ratings["book-b"] == 2)
+        #expect(ratings["book-a"] == .init(rating: 4.5, review: "Kept me up.", dimensions: ["plot": 4]))
+        #expect(ratings["book-b"] == .init(rating: 2))
     }
 
     @Test("clearing a rating removes it rather than storing a zero")
@@ -568,7 +568,7 @@ struct RatingPersistenceTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try LibraryStore(serverKey: "http://example.test", directory: directory)
 
-        try await store.setRating(3, forBook: "book-a")
+        try await store.setRating(.init(rating: 3), forBook: "book-a")
         try await store.setRating(nil, forBook: "book-a")
         #expect(try await store.ratings()["book-a"] == nil, "zero stars is not the same as none")
     }
@@ -580,7 +580,7 @@ struct RatingPersistenceTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try LibraryStore(serverKey: "http://example.test", directory: directory)
 
-        try await store.setRating(5, forBook: "book-a")
+        try await store.setRating(.init(rating: 5), forBook: "book-a")
         try await store.clearAccountData()
         #expect(try await store.ratings().isEmpty)
     }
@@ -591,11 +591,42 @@ struct RatingPersistenceTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try LibraryStore(serverKey: "http://example.test", directory: directory)
 
-        try await store.setRating(1, forBook: "gone")
-        try await store.replaceRatings(["kept": 4])
+        try await store.setRating(.init(rating: 1), forBook: "gone")
+        try await store.replaceRatings(["kept": .init(rating: 4)])
         let ratings = try await store.ratings()
         #expect(ratings["gone"] == nil)
-        #expect(ratings["kept"] == 4)
+        #expect(ratings["kept"] == .init(rating: 4))
+    }
+
+    /// The stars were all there was, and in a table of their own.
+    @Test("stars given on an older version are still there after the update")
+    func starsAreBroughtOver() async throws {
+        let directory = temporary()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        do {
+            let older = try LibraryStore(serverKey: "http://example.test", directory: directory, upTo: "v10-history")
+            try await older.setStarsAsOlderBuildForTesting(["book-a": 4.5, "book-b": 3])
+        }
+        let store = try LibraryStore(serverKey: "http://example.test", directory: directory)
+        #expect(try await store.ratings() == ["book-a": .init(rating: 4.5), "book-b": .init(rating: 3)])
+    }
+
+    @Test("what belongs to the account is kept, replaced, and goes with it")
+    func accountValues() async throws {
+        let directory = temporary()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try LibraryStore(serverKey: "http://example.test", directory: directory)
+        #expect(try await store.accountValue(.shelves, as: [Shelf].self) == nil)
+        try await store.setAccountValue([Shelf(uuid: "s1", name: "One", bookUUIDs: ["a", "b"])], for: .shelves)
+        try await store.setAccountValue([Shelf(uuid: "s2", name: "Two", bookUUIDs: ["b"])], for: .shelves)
+        try await store.setAccountValue(RatingDimension.standard, for: .ratingDimensions)
+        let kept = try await store.accountValue(.shelves, as: [Shelf].self)
+        #expect(kept == [Shelf(uuid: "s2", name: "Two", bookUUIDs: ["b"])])
+        #expect(try await store.accountValue(.ratingDimensions) == RatingDimension.standard)
+        try await store.setAccountValue(nil as [Shelf]?, for: .shelves)
+        #expect(try await store.accountValue(.shelves, as: [Shelf].self) == nil)
+        try await store.clearAccountData()
+        #expect(try await store.accountValue(.ratingDimensions, as: [RatingDimension].self) == nil)
     }
 }
 
